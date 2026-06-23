@@ -9,8 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import httpx
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 from spatialclaw_gui.gpu_stub import install_gpu_stubs, is_gpu_enabled
 from spatialclaw_gui.ollama_config import write_model_config
@@ -21,7 +20,6 @@ from spatialclaw_gui.orchestrator import (
 )
 from spatialclaw_gui.schemas import (
     DatasetInfo,
-    EngineEvent,
     HealthResponse,
     ModelInfo,
     RunRequest,
