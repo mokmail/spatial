@@ -1,0 +1,70 @@
+# docker-compose.test.yml
+# Integration smoke test: brings up mock Ollama + mock engine + BFF,
+# verifies the BFF health endpoint and run submission work.
+services:
+  mock-ollama:
+    image: python:3.11-slim
+    command: >
+      python -c "
+      import http.server, json
+      class H(http.server.BaseHTTPRequestHandler):
+          def do_GET(self):
+              if self.path == '/api/tags':
+                  self.send_response(200)
+                  self.send_header('Content-Type', 'application/json')
+                  self.end_headers()
+                  self.wfile.write(json.dumps({'models': [{'name': 'gemma4:31b-cloud', 'details': {'families': ['gemma3']}}]}).encode())
+              else:
+                  self.send_response(404); self.end_headers()
+          def log_message(self, *a): pass
+      http.server.HTTPServer(('0.0.0.0', 11434), H).serve_forever()
+      "
+    expose:
+      - "11434"
+
+  mock-engine:
+    image: python:3.11-slim
+    command: >
+      python -c "
+      import json, http.server
+      from http.server import BaseHTTPRequestHandler
+      class H(BaseHTTPRequestHandler):
+          def do_GET(self):
+              if self.path == '/health':
+                  self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()
+                  self.wfile.write(json.dumps({'ollama_reachable': True, 'gpu_enabled': False, 'active_runs': 0}).encode())
+              else:
+                  self.send_response(404); self.end_headers()
+          def do_POST(self):
+              if self.path == '/run':
+                  self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()
+                  self.wfile.write(json.dumps({'run_id': 'test123', 'status': 'started'}).encode())
+              else:
+                  self.send_response(404); self.end_headers()
+          def log_message(self, *a): pass
+      http.server.HTTPServer(('0.0.0.0', 8125), H).serve_forever()
+      "
+    expose:
+      - "8125"
+
+  bff:
+    build: ./bff
+    environment:
+      - ENGINE_URL=http://mock-engine:8125
+      - OLLAMA_BASE_URL=http://mock-ollama:11434
+      - SHARED_DIR=/shared
+    volumes:
+      - test-shared:/shared
+    depends_on: [mock-ollama, mock-engine]
+    command: sh -c "pip install httpx && python -c \"
+      import httpx, sys
+      r = httpx.get('http://localhost:8124/api/health')
+      d = r.json()
+      assert d['ollama_reachable'] is True, 'ollama not reachable'
+      r = httpx.post('http://localhost:8124/api/run', json={'mode':'interactive','question':'test','model_tag':'gemma4:31b-cloud'})
+      assert r.json()['run_id'] == 'test123', 'run submit failed'
+      print('SMOKE PASS')
+      \""
+
+volumes:
+  test-shared:
