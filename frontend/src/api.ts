@@ -33,14 +33,34 @@ export async function submitRun(cfg: RunConfig): Promise<{ run_id: string; ws_ur
   return r.json();
 }
 
-export function openEventSocket(wsUrl: string, onEvent: (e: EngineEvent) => void): WebSocket {
+export function openEventSocket(
+  wsUrl: string,
+  onEvent: (e: EngineEvent) => void,
+  onClose?: () => void,
+  onError?: (e: Event) => void,
+): WebSocket {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const url = `${proto}//${location.host}${wsUrl}`;
   const ws = new WebSocket(url);
+  ws.onopen = () => {
+    console.log("[SpatialClaw] WebSocket connected:", url);
+  };
   ws.onmessage = (ev) => {
     try {
-      onEvent(JSON.parse(ev.data));
-    } catch { /* ignore parse errors */ }
+      const data = JSON.parse(ev.data);
+      console.log("[SpatialClaw] WS event:", data.event_type);
+      onEvent(data);
+    } catch (err) {
+      console.error("[SpatialClaw] WS parse/handle error:", err, "raw:", ev.data);
+    }
+  };
+  ws.onerror = (ev) => {
+    console.error("[SpatialClaw] WebSocket error:", url);
+    if (onError) onError(ev);
+  };
+  ws.onclose = (ev) => {
+    console.log("[SpatialClaw] WebSocket closed:", ev.code, ev.reason);
+    if (onClose) onClose();
   };
   return ws;
 }

@@ -3,6 +3,8 @@ import { CodeBlock } from "./CodeBlock";
 import { ImageViewer } from "./ImageViewer";
 
 const STAGE_LABELS: Record<string, string> = {
+  run_started: "Run Started",
+  init: "Initialize",
   plan: "Planning",
   llm_call: "Code Gen",
   execution: "Execute",
@@ -10,6 +12,10 @@ const STAGE_LABELS: Record<string, string> = {
   answer_submitted: "Answer",
   condense: "Condense",
   evaluation: "Evaluation",
+  session_usage: "Usage",
+  run_completed: "Completed",
+  run_error: "Error",
+  run_end: "Done",
 };
 
 interface Props { step: StepCardData; }
