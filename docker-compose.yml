@@ -1,0 +1,38 @@
+services:
+  frontend:
+    build: ./frontend
+    ports:
+      - "8123:80"
+    depends_on: [bff]
+    restart: unless-stopped
+
+  bff:
+    build: ./bff
+    ports:
+      - "8124:8124"
+    depends_on: [engine]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - ENGINE_URL=http://engine:8125
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    volumes:
+      - shared:/shared
+    restart: unless-stopped
+
+  engine:
+    build: ./engine
+    expose:
+      - "8125"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL}
+      - OLLAMA_VISION_MODEL=${OLLAMA_VISION_MODEL}
+      - SPATIALCLAW_GPU_SERVER_URL=${SPATIALCLAW_GPU_SERVER_URL:-}
+    volumes:
+      - shared:/shared
+    restart: unless-stopped
+
+volumes:
+  shared:
