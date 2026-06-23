@@ -105,11 +105,21 @@ async def submit_run(req: RunRequest):
 
 
 async def _execute_run(run_id: str, req: RunRequest, queue: asyncio.Queue):
-    """Build config, install GPU stubs, run the workflow, push events to queue."""
+    """Build config, install GPU stubs, run the workflow, push events to queue.
+
+    Does NOT pop from _runs — the stream_events WS handler cleans up after
+    the browser drains the event queue. This avoids a race where the run
+    finishes and pops itself before the WS connects.
+    """
     try:
         # 1. Write model config JSON targeting Ollama
+        base_url = os.environ.get("OLLAMA_BASE_URL", "")
+        if not base_url:
+            raise RuntimeError(
+                "OLLAMA_BASE_URL is not set. Configure it in .env or docker-compose.yml "
+                "(e.g. http://host.docker.internal:11434/v1)."
+            )
         model_cfg_path = os.path.join(_MODEL_CONFIG_DIR, f"ollama_{run_id}.json")
-        base_url = os.environ["OLLAMA_BASE_URL"]
         write_model_config(
             path=Path(model_cfg_path),
             model_tag=req.model_tag,
@@ -192,8 +202,9 @@ async def _execute_run(run_id: str, req: RunRequest, queue: asyncio.Queue):
             "data": {"error": str(exc), "traceback": traceback.format_exc()},
         })
     finally:
+        # Sentinel: tells the WS handler the run is done.
+        # Do NOT pop from _runs here — the WS handler cleans up after draining.
         await queue.put({"run_id": run_id, "event_type": "run_end", "data": {}})
-        _runs.pop(run_id, None)
 
 
 async def _run_benchmark_sample(workflow, streaming_logger, req: RunRequest, queue):
@@ -250,4 +261,6 @@ async def stream_events(ws: WebSocket, run_id: str):
     except WebSocketDisconnect:
         pass
     finally:
+        # Clean up the run now that the WS has drained the queue.
+        _runs.pop(run_id, None)
         await ws.close()

@@ -27,8 +27,8 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL}
-      - OLLAMA_VISION_MODEL=${OLLAMA_VISION_MODEL}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+      - OLLAMA_VISION_MODEL=${OLLAMA_VISION_MODEL:-gemma4:31b-cloud}
       - SPATIALCLAW_GPU_SERVER_URL=${SPATIALCLAW_GPU_SERVER_URL:-}
     volumes:
       - shared:/shared
