@@ -1,9 +1,9 @@
 services:
   frontend:
     build: ./frontend
-    ports:
-      - "8123:80"
-    depends_on: [bff]
+    # host network so nginx can reach BFF at 127.0.0.1:8124.
+    # Port 8123 is exposed directly via the host network.
+    network_mode: host
     restart: unless-stopped
 
   bff:
