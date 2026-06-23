@@ -8,26 +8,24 @@ services:
 
   bff:
     build: ./bff
-    ports:
-      - "8124:8124"
-    depends_on: [engine]
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    # host network so BFF can reach the engine (host network) and Ollama
+    # (127.0.0.1:11434). The frontend proxies to 127.0.0.1:8124.
+    network_mode: host
     environment:
-      - ENGINE_URL=http://engine:8125
-      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - ENGINE_URL=http://127.0.0.1:8125
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://127.0.0.1:11434}
     volumes:
       - shared:/shared
     restart: unless-stopped
 
   engine:
     build: ./engine
-    expose:
-      - "8125"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    # host network so the engine can reach Ollama on 127.0.0.1:11434
+    # (Ollama binds to loopback only). The BFF reaches the engine via
+    # host.docker.internal:8125.
+    network_mode: host
     environment:
-      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://127.0.0.1:11434/v1}
       - OLLAMA_VISION_MODEL=${OLLAMA_VISION_MODEL:-gemma4:31b-cloud}
       - SPATIALCLAW_GPU_SERVER_URL=${SPATIALCLAW_GPU_SERVER_URL:-}
     volumes:

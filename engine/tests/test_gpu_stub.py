@@ -20,23 +20,31 @@ def test_is_gpu_enabled_empty_string(monkeypatch):
 
 
 def test_install_gpu_stubs_patches_reconstruct(monkeypatch):
-    """Skipped outside the engine container (spatial_agent not installed)."""
+    """Skipped outside the engine container (spatial_agent not installed).
+
+    Stub constructs fine but raises on method call (not __init__).
+    """
     pytest.importorskip("spatial_agent.tools.reconstruct_tool")
     monkeypatch.delenv("SPATIALCLAW_GPU_SERVER_URL", raising=False)
     import spatial_agent.tools.reconstruct_tool as rt
     install_gpu_stubs()
+    tool = rt.ReconstructTool(backend="da3")  # should NOT raise
     with pytest.raises(GpuBackendUnavailable):
-        rt.ReconstructTool(backend="da3")
+        tool.render_bev()  # any method call raises
 
 
 def test_install_gpu_stubs_patches_sam3(monkeypatch):
-    """Skipped outside the engine container (spatial_agent not installed)."""
+    """Skipped outside the engine container (spatial_agent not installed).
+
+    Stub constructs fine but raises on method call (not __init__).
+    """
     pytest.importorskip("spatial_agent.tools.sam3_tool")
     monkeypatch.delenv("SPATIALCLAW_GPU_SERVER_URL", raising=False)
     import spatial_agent.tools.sam3_tool as st
     install_gpu_stubs()
+    tool = st.SAM3Tool()  # should NOT raise
     with pytest.raises(GpuBackendUnavailable):
-        st.SAM3Tool()
+        tool.segment_image_by_text(None, "car")  # any method call raises
 
 
 def test_install_gpu_stubs_noop_when_enabled(monkeypatch):
