@@ -15,6 +15,7 @@ from spatialclaw_gui.gpu_stub import install_gpu_stubs, is_gpu_enabled
 from spatialclaw_gui.ollama_config import write_model_config
 from spatialclaw_gui.orchestrator import (
     InteractiveSample,
+    _parse_show_images,
     make_streaming_workflow,
     run_interactive,
 )
@@ -157,11 +158,12 @@ async def _execute_run(run_id: str, req: RunRequest, queue: asyncio.Queue):
 
         await queue.put({"run_id": run_id, "event_type": "run_started", "data": {"mode": req.mode}})
 
-        # 4. Build streaming workflow
-        workflow, streaming_logger = make_streaming_workflow(config)
+        # 4. Build streaming workflow with live event push to the async queue
+        workflow, streaming_logger = make_streaming_workflow(config, run_id=run_id, queue=queue)
 
         # 5. Run
         if req.mode == "interactive":
+            print(f"[DEBUG server] req.image_paths={req.image_paths}")
             sample = InteractiveSample.from_paths(
                 question=req.question or "",
                 image_paths=req.image_paths,
@@ -169,18 +171,25 @@ async def _execute_run(run_id: str, req: RunRequest, queue: asyncio.Queue):
                 num_frames=req.num_frames,
                 sample_id=run_id,
             )
+            print(f"[DEBUG server] sample.images count={len(sample.images)}, sample.image_groups={sample.image_groups}")
             result = await run_interactive(workflow, sample, streaming_logger)
         else:
             result = await _run_benchmark_sample(workflow, streaming_logger, req, queue)
 
         # 6. Drain remaining events
         for ev in streaming_logger.drain():
+            data = {k: v for k, v in ev.items() if k not in ("event_type", "session_id", "step_index", "timestamp")}
+            stdout = data.get("stdout")
+            if isinstance(stdout, str):
+                show_images = _parse_show_images(stdout)
+                if show_images:
+                    data["show_images"] = show_images
             await queue.put({
                 "run_id": run_id,
                 "event_type": ev["event_type"],
                 "session_id": ev.get("session_id"),
                 "step_index": ev.get("step_index"),
-                "data": {k: v for k, v in ev.items() if k not in ("event_type", "session_id", "step_index", "timestamp")},
+                "data": data,
             })
 
         await queue.put({

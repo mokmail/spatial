@@ -15,7 +15,7 @@ services:
       - ENGINE_URL=http://127.0.0.1:8125
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://127.0.0.1:11434}
     volumes:
-      - shared:/shared
+      - ./shared:/shared
     restart: unless-stopped
 
   engine:
@@ -29,8 +29,6 @@ services:
       - OLLAMA_VISION_MODEL=${OLLAMA_VISION_MODEL:-gemma4:31b-cloud}
       - SPATIALCLAW_GPU_SERVER_URL=${SPATIALCLAW_GPU_SERVER_URL:-}
     volumes:
-      - shared:/shared
+      - ./shared:/shared
+      - ./engine/spatialclaw_gui:/SpatialClaw/spatialclaw_gui
     restart: unless-stopped
-
-volumes:
-  shared:

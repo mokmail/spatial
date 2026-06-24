@@ -10,25 +10,35 @@ InteractiveSample builds a one-sample in-memory dataset from uploaded
 images or video, matching the fields the workflow.arun() expects.
 """
 import asyncio
+import base64
 import json
 import os
+import re
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
 
 from PIL import Image
 
 
 class EventStreamingLogger:
-    """Wraps a SessionLogger so every log_step() event is captured in a list.
+    """Wraps a SessionLogger so every log_step() event is captured and
+    immediately forwarded to the async event queue for live streaming.
 
     Drop-in replacement for SessionLogger: same interface (get_session_dir,
     log_step, save_image). The real SessionLogger still writes trace.jsonl;
-    this wrapper additionally collects events for live streaming.
+    this wrapper additionally pushes each event to the WebSocket queue in
+    real-time via the on_event callback.
     """
 
-    def __init__(self, real_logger):
+    def __init__(
+        self,
+        real_logger,
+        on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ):
         self._real = real_logger
+        self._on_event = on_event
         self._events: List[Dict[str, Any]] = []
         self._lock = threading.Lock()
 
@@ -40,8 +50,14 @@ class EventStreamingLogger:
 
     def log_step(self, session_id: str, data: Dict[str, Any]) -> None:
         self._real.log_step(session_id, data)
+        event = {**data, "session_id": session_id}
         with self._lock:
-            self._events.append({**data, "session_id": session_id})
+            self._events.append(event)
+        if self._on_event is not None:
+            try:
+                self._on_event(event)
+            except Exception:
+                pass  # Non-fatal — event is still in the buffer
 
     def drain(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -116,8 +132,24 @@ class InteractiveSample:
             )
         imgs: List[Any] = []
         paths = image_paths or []
+        print(f"[DEBUG from_paths] image_paths={paths}")
         for p in paths:
-            imgs.append(Image.open(p).convert("RGB"))
+            img = Image.open(p).convert("RGB")
+            print(f"[DEBUG from_paths] loaded image: {p}, size={img.size}")
+            imgs.append(img)
+        print(f"[DEBUG from_paths] len(imgs)={len(imgs)}")
+
+        if len(imgs) > 1:
+            # Multiple images: each is its own group (not video frames)
+            print(f"[DEBUG from_paths] len(image_groups)={len([[img] for img in imgs])}")
+            return cls(
+                sample_id=sample_id,
+                question=question,
+                images=imgs,
+                frame_indices=list(range(len(imgs))),
+                image_groups=[[img] for img in imgs],
+                frame_indices_groups=[[i] for i in range(len(imgs))],
+            )
         return cls(
             sample_id=sample_id,
             question=question,
@@ -207,14 +239,128 @@ async def run_interactive(
     return result
 
 
-def make_streaming_workflow(config):
+def inject_colorize_tool(workflow) -> None:
+    """Inject ClassColorizer into the workflow's code execution namespace.
+
+    Adds 'ClassColorizer' to the global namespace of the Jupyter kernel so
+    the agent can use it without an explicit import.
+    """
+    try:
+        from spatialclaw_gui.colorize import ClassColorizer
+        # Attempt to inject into the kernel's user namespace
+        if hasattr(workflow, "executor") and hasattr(workflow.executor, "interpreter"):
+            ns = workflow.executor.interpreter.user_ns
+            ns["ClassColorizer"] = ClassColorizer
+        elif hasattr(workflow, "_kernel") and hasattr(workflow._kernel, "user_ns"):
+            workflow._kernel.user_ns["ClassColorizer"] = ClassColorizer
+    except Exception:
+        pass  # Non-fatal — agent can still import manually
+
+
+def register_vlm_sam3_fallback(workflow) -> None:
+    """Register the workflow's VLM as the SAM3 CPU fallback."""
+    try:
+        from spatialclaw_gui.gpu_stub import set_sam3_vlm
+        # Try common locations for the VLM instance
+        vlm = None
+        if hasattr(workflow, "vlm"):
+            vlm = workflow.vlm
+        elif hasattr(workflow, "executor") and hasattr(workflow.executor, "vlm"):
+            vlm = workflow.executor.vlm
+        if vlm is not None:
+            set_sam3_vlm(vlm)
+    except Exception:
+        pass  # Non-fatal
+
+
+def _parse_show_images(stdout: str) -> List[Dict[str, str]]:
+    """Parse [SHOW:...] JSON markers from stdout and base64-encode the images.
+
+    The agent's show() function prints lines like:
+      [SHOW:{"show_id":"...","label":"...","num_images":1,"paths":["/path/to/img.png"]}]
+    This function reads each referenced file from disk and returns [{label, b64}].
+    """
+    if not stdout:
+        return []
+    images: List[Dict[str, str]] = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("[SHOW:"):
+            continue
+        try:
+            payload = json.loads(line[6:-1])
+            paths = payload.get("paths", [])
+            label = payload.get("label", "") or ""
+            for i, path in enumerate(paths):
+                p = Path(path)
+                if p.is_file():
+                    b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+                    img_label = label if label else f"show_{i}"
+                    images.append({"label": img_label, "b64": b64})
+        except Exception:
+            pass
+    return images
+
+
+def _make_queue_pusher(
+    queue: asyncio.Queue,
+    run_id: str,
+) -> Callable[[Dict[str, Any]], None]:
+    """Create a thread-safe callback that pushes events to the async queue.
+
+    Uses call_soon_threadsafe so it can be called from any thread (e.g.
+    the Jupyter kernel thread inside log_step).
+    """
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        loop = None
+
+    def _push(event: Dict[str, Any]) -> None:
+        data = {k: v for k, v in event.items() if k not in ("event_type", "session_id", "step_index", "timestamp")}
+        # Parse [SHOW:...] markers from stdout and inject base64 images
+        stdout = data.get("stdout")
+        if isinstance(stdout, str):
+            show_images = _parse_show_images(stdout)
+            if show_images:
+                data["show_images"] = show_images
+        formatted = {
+            "run_id": run_id,
+            "event_type": event.get("event_type", "step"),
+            "session_id": event.get("session_id"),
+            "step_index": event.get("step_index"),
+            "data": data,
+        }
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(queue.put_nowait, formatted)
+        else:
+            # Fallback: direct put_nowait (works when on the same thread)
+            try:
+                queue.put_nowait(formatted)
+            except Exception:
+                pass
+
+    return _push
+
+
+def make_streaming_workflow(config, run_id="", queue=None):
     """Build a SpatialAgentWorkflow whose logger captures events for streaming.
 
     Replaces workflow.logger with an EventStreamingLogger wrapper and returns
-    (workflow, streaming_logger).
+    (workflow, streaming_logger). When queue is provided, events are pushed
+    live during log_step() — otherwise they're only collected in the buffer.
+
+    Also injects ClassColorizer and registers VLM-based SAM3 fallback.
     """
     from spatial_agent.workflow import SpatialAgentWorkflow
     wf = SpatialAgentWorkflow(config)
-    streaming_logger = EventStreamingLogger(wf.logger)
+
+    on_event = None
+    if queue is not None:
+        on_event = _make_queue_pusher(queue, run_id)
+
+    streaming_logger = EventStreamingLogger(wf.logger, on_event=on_event)
     wf.logger = streaming_logger
+    inject_colorize_tool(wf)
+    register_vlm_sam3_fallback(wf)
     return wf, streaming_logger

@@ -1,11 +1,12 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { HealthBar } from "./components/HealthBar";
-import { RunPanel } from "./components/RunPanel";
+import { ChatMessage } from "./components/ChatMessage";
 import { InputArea } from "./components/InputArea";
-import { LiveRunViewer } from "./components/LiveRunViewer";
-import { ResultsPanel } from "./components/ResultsPanel";
-import { openEventSocket, submitRun } from "./api";
-import type { EngineEvent, RunConfig, StepCard } from "./types";
+import { PredefinedPrompts } from "./components/PredefinedPrompts";
+import { SettingsDrawer } from "./components/SettingsDrawer";
+import { openEventSocket, submitRun, getModels } from "./api";
+import type { EngineEvent, ModelInfo, RunConfig, ChatMessage as ChatMessageData } from "./types";
+import { Bot } from "lucide-react";
 
 const DEFAULT_CONFIG: RunConfig = {
   mode: "interactive",
@@ -20,10 +21,7 @@ const DEFAULT_CONFIG: RunConfig = {
   enable_reflection: false,
 };
 
-// Map engine event data fields to StepCard fields.
-// The engine sends: plan_text, raw_response, code, stdout, stderr, error,
-// feedback_text, new_variables, answer, etc.
-function mapEventToCard(e: EngineEvent, prevLen: number): StepCard {
+function mapEventToCard(e: EngineEvent, idSuffix: number) {
   const d = e.data as Record<string, any>;
   const stepIdx = e.step_index ?? d.step_index ?? d.step_count ?? 0;
 
@@ -37,12 +35,10 @@ function mapEventToCard(e: EngineEvent, prevLen: number): StepCard {
   let nextGoal = d.next_goal as string | undefined;
   let newVariables = d.new_variables as Record<string, string> | undefined;
 
-  // plan event stores plan text in plan_text
   if (e.event_type === "plan") {
     plan = d.plan_text as string | undefined;
   }
 
-  // llm_call stores everything in raw_response — parse out Purpose/Reasoning/Next Goal/Code
   if (e.event_type === "llm_call" && d.raw_response) {
     const raw = d.raw_response as string;
     purpose = extractSection(raw, "Purpose");
@@ -52,12 +48,10 @@ function mapEventToCard(e: EngineEvent, prevLen: number): StepCard {
     if (codeMatch) code = codeMatch[1].trim();
   }
 
-  // feedback event stores text in feedback_text
   if (e.event_type === "feedback") {
     stdout = d.feedback_text as string | undefined;
   }
 
-  // execution event: new_variables may be a list of var names
   if (e.event_type === "execution" && Array.isArray(d.new_variables)) {
     const vars: Record<string, string> = {};
     for (const v of d.new_variables) {
@@ -67,7 +61,7 @@ function mapEventToCard(e: EngineEvent, prevLen: number): StepCard {
   }
 
   return {
-    id: `${e.event_type}-${stepIdx}-${prevLen}`,
+    id: `${e.event_type}-${stepIdx}-${idSuffix}`,
     event_type: e.event_type,
     step_index: stepIdx,
     code,
@@ -81,7 +75,7 @@ function mapEventToCard(e: EngineEvent, prevLen: number): StepCard {
     new_variables: newVariables,
     show_images: d.show_images as { label: string; b64: string }[] | undefined,
     timestamp: d.timestamp as string | undefined,
-  };
+  } as any;
 }
 
 function extractSection(text: string, section: string): string | undefined {
@@ -92,103 +86,210 @@ function extractSection(text: string, section: string): string | undefined {
 }
 
 export function App() {
+  const [messages, setMessages] = useState<ChatMessageData[]>([]);
   const [config, setConfig] = useState<RunConfig>(DEFAULT_CONFIG);
-  const [question, setQuestion] = useState("");
-  const [uploadedPaths, setUploadedPaths] = useState<string[]>([]);
-  const [numFrames, setNumFrames] = useState(8);
-  const [isVideo, setIsVideo] = useState(false);
+  const [models, setModels] = useState<ModelInfo[]>([]);
   const [running, setRunning] = useState(false);
-  const [steps, setSteps] = useState<StepCard[]>([]);
-  const [rawEvents, setRawEvents] = useState<EngineEvent[]>([]);
-  const [finalAnswer, setFinalAnswer] = useState<string | null>(null);
-  const [terminationReason, setTerminationReason] = useState<string | null>(null);
-  const [logs, setLogs] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
+  const streamingMsgId = useRef<string | null>(null);
+  const stepCounter = useRef(0);
+  const chatRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    getModels().then(setModels).catch(() => {});
+  }, []);
+
+  const scrollToBottom = () => {
+    if (chatRef.current) {
+      requestAnimationFrame(() => {
+        chatRef.current!.scrollTop = chatRef.current!.scrollHeight;
+      });
+    }
+  };
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [messages]);
 
   const handleEvent = useCallback((e: EngineEvent) => {
-    setRawEvents((prev) => [...prev, e]);
-    setLogs((prev) => prev + JSON.stringify(e) + "\n");
-
     if (e.event_type === "run_completed") {
       const d = e.data as Record<string, unknown>;
       const fa = d.final_answer as Record<string, string> | null | undefined;
-      setFinalAnswer(fa?.text ?? null);
-      setTerminationReason((d.termination_reason as string) ?? null);
+      const msgId = streamingMsgId.current;
+      if (msgId) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? { ...m, finalAnswer: fa?.text ?? null, terminationReason: (d.termination_reason as string) ?? null, isStreaming: false, text: fa?.text ?? "" }
+              : m,
+          ),
+        );
+      }
+      streamingMsgId.current = null;
       setRunning(false);
+      return;
     }
+
     if (e.event_type === "run_error") {
       const d = e.data as Record<string, unknown>;
+      const msgId = streamingMsgId.current;
+      if (msgId) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? { ...m, text: "Error: " + (d.error ?? "unknown"), isStreaming: false }
+              : m,
+          ),
+        );
+      }
+      streamingMsgId.current = null;
       setRunning(false);
-      setTerminationReason("error: " + (d.error ?? "unknown"));
+      return;
     }
+
     if (e.event_type === "run_end") {
       setRunning(false);
       wsRef.current?.close();
+      return;
     }
 
-    setSteps((prev) => [...prev, mapEventToCard(e, prev.length)]);
+    stepCounter.current += 1;
+    const step = mapEventToCard(e, stepCounter.current);
+    const msgId = streamingMsgId.current;
+    if (msgId && step) {
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== msgId) return m;
+          const stepImages = step.show_images?.length ? step.show_images : undefined;
+          const newOutputImages = stepImages
+            ? [...(m.outputImages || []), ...stepImages]
+            : m.outputImages;
+          return { ...m, steps: [...(m.steps || []), step], outputImages: newOutputImages };
+        }),
+      );
+    }
   }, []);
 
-  const onRun = async () => {
-    setSteps([]);
-    setRawEvents([]);
-    setFinalAnswer(null);
-    setTerminationReason(null);
-    setLogs("");
+  const handleSubmit = async (data: { text: string; imagePaths: string[]; isVideo: boolean; numFrames: number }) => {
+    if ((!data.text && data.imagePaths.length === 0) || running) return;
+
+    const userMsg: ChatMessageData = {
+      id: `user-${Date.now()}`,
+      role: "user",
+      text: data.text,
+      imagePreviews: undefined,
+      uploadedPaths: data.imagePaths,
+      timestamp: Date.now(),
+    };
+
+    setMessages((prev) => [...prev, userMsg]);
     setRunning(true);
 
     const cfg: RunConfig = {
       ...config,
-      question,
-      image_paths: uploadedPaths,
-      num_frames: numFrames,
+      question: data.text,
+      image_paths: data.imagePaths,
+      num_frames: data.numFrames,
     };
+
     try {
       const { ws_url } = await submitRun(cfg);
+
+      const assistantId = `assistant-${Date.now()}`;
+      streamingMsgId.current = assistantId;
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: assistantId,
+          role: "assistant",
+          text: "",
+          isStreaming: true,
+          timestamp: Date.now(),
+        },
+      ]);
+
       wsRef.current = openEventSocket(
         ws_url,
         handleEvent,
-        // onClose: if the WS closes without run_end, reset running
-        () => setRunning(false),
-        // onError
         () => {
+          if (streamingMsgId.current) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === streamingMsgId.current
+                  ? { ...m, isStreaming: false }
+                  : m,
+              ),
+            );
+            streamingMsgId.current = null;
+          }
           setRunning(false);
-          setTerminationReason("WebSocket connection failed");
+        },
+        () => {
+          streamingMsgId.current = null;
+          setRunning(false);
         },
       );
     } catch (err) {
       setRunning(false);
-      setTerminationReason("submit failed: " + String(err));
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `error-${Date.now()}`,
+          role: "assistant",
+          text: "Error: " + String(err),
+          timestamp: Date.now(),
+        },
+      ]);
     }
   };
 
+  const handlePromptSelect = (text: string) => {
+    const inputEvent = new CustomEvent("set-chat-input", { detail: text });
+    window.dispatchEvent(inputEvent);
+  };
+
+  const handleModelChange = (tag: string) => {
+    setConfig((prev) => ({ ...prev, model_tag: tag }));
+  };
+
   return (
-    <div className="app">
-      <HealthBar />
-      <div className="main">
-        <RunPanel config={config} setConfig={setConfig} onRun={onRun} running={running} />
-        <div className="center">
-          {config.mode === "interactive" && (
-            <InputArea
-              question={question}
-              setQuestion={setQuestion}
-              uploadedPaths={uploadedPaths}
-              setUploadedPaths={setUploadedPaths}
-              numFrames={numFrames}
-              setNumFrames={setNumFrames}
-              isVideo={isVideo}
-              setIsVideo={setIsVideo}
-            />
-          )}
-          <LiveRunViewer steps={steps} rawEvents={rawEvents} />
-        </div>
-        <ResultsPanel
-          finalAnswer={finalAnswer}
-          terminationReason={terminationReason}
-          rawEvents={rawEvents}
-          logs={logs}
-        />
+    <div className="flex flex-col h-screen max-h-screen">
+      <HealthBar
+        configModel={config.model_tag}
+        models={models}
+        onModelChange={handleModelChange}
+        onSettingsClick={() => setSettingsOpen((v) => !v)}
+      />
+
+      <div className="flex-1 overflow-y-auto min-h-0 px-4 pt-4 pb-2 scrollbar-thin" ref={chatRef}>
+        {messages.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center gap-3 text-center px-4">
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
+              <Bot size={28} className="text-white" />
+            </div>
+            <h2 className="text-lg font-semibold text-zinc-300">SpatialClaw</h2>
+            <p className="text-xs text-zinc-500 max-w-sm leading-relaxed">
+              Upload an image or video and ask a spatial reasoning question.
+              The agent will analyze the scene and provide a detailed answer.
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {messages.map((msg) => (
+              <ChatMessage key={msg.id} message={msg} />
+            ))}
+          </div>
+        )}
       </div>
+
+      <PredefinedPrompts onSelect={handlePromptSelect} />
+      <InputArea onSubmit={handleSubmit} running={running} />
+
+      {settingsOpen && (
+        <SettingsDrawer config={config} setConfig={setConfig} onClose={() => setSettingsOpen(false)} />
+      )}
     </div>
   );
 }

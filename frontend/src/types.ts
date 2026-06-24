@@ -65,3 +65,31 @@ export interface StepCard {
   show_images?: { label: string; b64: string }[];
   timestamp?: string;
 }
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  imagePreviews?: { blobUrl: string; name: string }[];
+  uploadedPaths?: string[];
+  steps?: StepCard[];
+  finalAnswer?: string | null;
+  terminationReason?: string | null;
+  isStreaming?: boolean;
+  outputImages?: { label: string; b64: string }[];
+  timestamp: number;
+}
+
+export interface PredefinedPrompt {
+  icon: string;
+  label: string;
+  text: string;
+}
+
+export interface OverlayImage {
+  label: string;
+  b64: string;
+  isLegend?: boolean;
+  classNames?: string[];
+  classColors?: Record<string, [number, number, number]>;
+}
